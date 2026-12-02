@@ -221,7 +221,11 @@ pub fn loopcd_hidden_cpu(h_final: &mut [f32], h_ref: &[f32], omega: f32) {
 /// over raw (pre-softcap) final-loop logits `z_final_raw`:
 /// `p_R = softmax(softcap(z_R))`, `margin = p_{R,(1)} - p_{R,(2)}`,
 /// `omega_eff = omega_max * (1.0 - margin).clamp(0.0, 1.0)`.
-pub fn loopcd_adaptive_omega(z_final_raw: &[f32], softcap: f32, omega_max: f32) -> (f32, f32, f32, f32) {
+pub fn loopcd_adaptive_omega(
+    z_final_raw: &[f32],
+    softcap: f32,
+    omega_max: f32,
+) -> (f32, f32, f32, f32) {
     if z_final_raw.is_empty() {
         return (0.0, 0.0, 0.0, f32::NEG_INFINITY);
     }
@@ -295,7 +299,11 @@ pub fn loopcd_logits_cpu(
         f32::NEG_INFINITY
     };
 
-    let sp_start = if z_final.len() > 199_998 { 199_998 } else { usize::MAX };
+    let sp_start = if z_final.len() > 199_998 {
+        199_998
+    } else {
+        usize::MAX
+    };
     let mut n_plausible = 0usize;
     for (idx, (zr_slot, &zb_raw)) in z_final.iter_mut().zip(z_ref.iter()).enumerate() {
         let zr = apply_softcap(*zr_slot, softcap);
@@ -304,7 +312,11 @@ pub fn loopcd_logits_cpu(
             *zr_slot = f32::NEG_INFINITY;
         } else {
             n_plausible += 1;
-            *zr_slot = if idx >= sp_start { zr } else { zr + omega_eff * (zr - zb) };
+            *zr_slot = if idx >= sp_start {
+                zr
+            } else {
+                zr + omega_eff * (zr - zb)
+            };
         }
     }
 
@@ -321,11 +333,16 @@ pub fn loopcd_logits_cpu(
 
 #[cfg(test)]
 mod tests {
+    use std::f32::consts::PI;
+
     use super::*;
 
     fn softmax(xs: &[f32]) -> Vec<f32> {
         let m = xs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        let ex: Vec<f32> = xs.iter().map(|&x| if x.is_finite() { (x - m).exp() } else { 0.0 }).collect();
+        let ex: Vec<f32> = xs
+            .iter()
+            .map(|&x| if x.is_finite() { (x - m).exp() } else { 0.0 })
+            .collect();
         let s: f32 = ex.iter().sum();
         ex.into_iter().map(|v| v / s).collect()
     }
@@ -380,7 +397,7 @@ mod tests {
             assert!((a - b).abs() < 1e-6, "got {a}, expected {b}");
         }
         // omega == 0 -> exact bit-level invariance
-        let mut h0 = vec![3.14159, -0.125];
+        let mut h0 = vec![PI, -0.125];
         let orig = h0.clone();
         loopcd_hidden_cpu(&mut h0, &[99.0, -42.0], 0.0);
         assert_eq!(h0, orig);
@@ -421,7 +438,12 @@ mod tests {
         }
         // Token 1 rose strongly from pass 1 (0.6) -> pass 3 (1.8), while token 0 dropped (2.4 -> 2.0):
         // LoopCD amplifies the refinement trajectory so token 1 overtakes token 0!
-        assert!(z_cd[1] > z_cd[0], "expected refined token 1 ({}) > token 0 ({})", z_cd[1], z_cd[0]);
+        assert!(
+            z_cd[1] > z_cd[0],
+            "expected refined token 1 ({}) > token 0 ({})",
+            z_cd[1],
+            z_cd[0]
+        );
     }
 
     #[test]
@@ -431,16 +453,38 @@ mod tests {
         // Case 1: Very confident final prediction (z_R[0] = 20, others = 0) -> margin ~ 1.0 -> omega_eff ~ 0
         let mut z_conf = vec![20.0f32, 0.0, -5.0, -5.0];
         let z_ref = vec![0.0f32, 20.0, -5.0, -5.0];
-        let st_conf = loopcd_logits_cpu(&mut z_conf, &z_ref, LoopCdCfg::adaptive(omega_max, 0.0), 0.0);
-        assert!(st_conf.margin > 0.9999, "expected confident margin ~1, got {}", st_conf.margin);
-        assert!(st_conf.omega_eff < 1e-4, "expected near-zero omega_eff, got {}", st_conf.omega_eff);
+        let st_conf = loopcd_logits_cpu(
+            &mut z_conf,
+            &z_ref,
+            LoopCdCfg::adaptive(omega_max, 0.0),
+            0.0,
+        );
+        assert!(
+            st_conf.margin > 0.9999,
+            "expected confident margin ~1, got {}",
+            st_conf.margin
+        );
+        assert!(
+            st_conf.omega_eff < 1e-4,
+            "expected near-zero omega_eff, got {}",
+            st_conf.omega_eff
+        );
         assert!((z_conf[0] - 20.0).abs() < 1e-2);
 
         // Case 2: Exact top-2 tie (z_R[0] == z_R[1] == 5.0) -> margin == 0.0 -> omega_eff == omega_max
         let mut z_tie = vec![5.0f32, 5.0, -10.0, -10.0];
         let z_ref_tie = vec![6.0f32, 3.0, -10.0, -10.0];
-        let st_tie = loopcd_logits_cpu(&mut z_tie, &z_ref_tie, LoopCdCfg::adaptive(omega_max, 0.0), 0.0);
-        assert!(st_tie.margin.abs() < 1e-6, "tie margin must be 0, got {}", st_tie.margin);
+        let st_tie = loopcd_logits_cpu(
+            &mut z_tie,
+            &z_ref_tie,
+            LoopCdCfg::adaptive(omega_max, 0.0),
+            0.0,
+        );
+        assert!(
+            st_tie.margin.abs() < 1e-6,
+            "tie margin must be 0, got {}",
+            st_tie.margin
+        );
         assert!((st_tie.omega_eff - omega_max).abs() < 1e-6);
         // Token 0 fell (6 -> 5): 5 + 0.5*(5-6) = 4.5; Token 1 rose (3 -> 5): 5 + 0.5*(5-3) = 6.0
         assert!((z_tie[0] - 4.5).abs() < 1e-5);
@@ -449,7 +493,12 @@ mod tests {
         // Case 3: Known exact margin: p = [0.6, 0.3, 0.1] -> margin = 0.3 -> omega_eff = 0.5 * 0.7 = 0.35
         let mut z_mid = vec![0.6f32.ln(), 0.3f32.ln(), 0.1f32.ln()];
         let z_ref_mid = vec![0.0f32, 0.0, 0.0];
-        let st_mid = loopcd_logits_cpu(&mut z_mid, &z_ref_mid, LoopCdCfg::adaptive(omega_max, 0.0), 0.0);
+        let st_mid = loopcd_logits_cpu(
+            &mut z_mid,
+            &z_ref_mid,
+            LoopCdCfg::adaptive(omega_max, 0.0),
+            0.0,
+        );
         assert!((st_mid.p_top1 - 0.6).abs() < 1e-5);
         assert!((st_mid.p_top2 - 0.3).abs() < 1e-5);
         assert!((st_mid.margin - 0.3).abs() < 1e-5);
@@ -467,7 +516,10 @@ mod tests {
         // Without APC (alpha = 0.0), token 2 gets amplified to top-1!
         let mut z_no_apc = z_r_orig.clone();
         loopcd_logits_cpu(&mut z_no_apc, &z_ref, LoopCdCfg::logits(0.5, 0.0), 0.0);
-        assert!(z_no_apc[2] > z_no_apc[0], "without APC, extreme negative z_ref amplifies tail token");
+        assert!(
+            z_no_apc[2] > z_no_apc[0],
+            "without APC, extreme negative z_ref amplifies tail token"
+        );
 
         // With APC (alpha = 0.1, matching arXiv:2609.24196 Appendix B.1), token 2 is masked to -inf!
         let mut z_apc = z_r_orig.clone();

@@ -1,6 +1,6 @@
 use inkling::batch::{self, BatchEngine, SampleCfg};
 use inkling::engine::{self, Engine};
-use inkling::{dspark, kv256k, kv_probe, kv_share, loopcd, mechinterp, metal, models, offload, persona, spec, webui, ws_calib, ws_edit};
+use inkling::{dspark, kv256k, kv_probe, kv_share, loopcd, mechinterp, metal, models, offload, openai, persona, spec, webui, ws_calib, ws_edit};
 use inkling::multistream::{MsAdapter, MsEngine, MsSamplerCfg, CH_AGENT_IN, CH_USER_IN};
 use inkling::sampler::Sampler;
 use inkling::session::{Renderer, Session};
@@ -21,6 +21,7 @@ commands:
   download          pre-download Inkling-2-Mini-Q4_K_M.gguf (16.3 GiB) & mtp.safetensors (606 MiB) into ~/.inkling/models/
   setup             alias for `download`
   multistream       run 7-channel Multi-Stream inference with an .imsa adapter (-a PATH -p TEXT)
+  openai-serve      OpenAI-compatible API on 127.0.0.1 (--port, -c, --effort, --streams N, --max-mem GB; INK_API_KEY to require a key)
   serve             launch interactive 7-channel Multi-Stream WebUI (--adapter PATH --port 8765)
                     (for an OpenAI-compatible HTTP API endpoint, run `inkling-ikv serve --port 8080`)
   persona-serve     launch single-stream Dual-Persona (Eris <-> Ziz) Option B LoRA Chat WebUI
@@ -35,6 +36,7 @@ commands:
   bench-turbo       ablate & benchmark Turbo speculative levers (#1,#2,#3,#4,#6) with True-Model RefPPL
   check-loopcd      verify LoopCD (Off/Hidden/Logits/Adaptive + APC) GPU parity on Dense, Sparse & Verify
   check --ref P     compare logits against a llama.cpp reference dump (tools/ref_logits)
+  check-extend      verify BatchEngine::extend (continuing live sequences) against single-stream prefill
   check-batch --ref P  verify batched decode (independent & shared-prefix) against single-stream & ref
 
 models (auto-downloaded on first run into ~/.inkling/models/ or $INKLING_MODELS_DIR):
@@ -116,7 +118,7 @@ struct Opts {
     turbo: String, spec_relax: Option<f32>, spec_ears: Option<f32>, spec_typical: Option<(f32, f32)>, spec_min_p: Option<f32>,
     draft_temp: Option<f32>, moe_topk: Option<u8>, moe_budget: Option<u8>, moe_pin_k: Option<u8>,
     moe_mass: Option<u8>, moe_renorm_k2: Option<u8>, moe_renorm_damp: Option<u8>, dn_q4: bool, dn_q4_wht: bool,
-    ws_patch: String, n_pass: usize,
+    ws_patch: String, n_pass: usize, streams: usize,
     loop_cd: String, loop_cd_omega: f32, loop_cd_alpha: f32, loop_cd_pass: usize, loop_cd_no_coda: bool,
 }
 
@@ -140,7 +142,7 @@ fn parse() -> (String, Opts) {
                        turbo: String::new(), spec_relax: None, spec_ears: None, spec_typical: None, spec_min_p: None,
                        draft_temp: None, moe_topk: None, moe_budget: None, moe_pin_k: None,
                        moe_mass: None, moe_renorm_k2: None, moe_renorm_damp: None, dn_q4: false, dn_q4_wht: false,
-                       ws_patch: String::new(), n_pass: engine::N_PASS,
+                       ws_patch: String::new(), n_pass: engine::N_PASS, streams: 1,
                        loop_cd: "off".into(), loop_cd_omega: 0.5, loop_cd_alpha: 0.0, loop_cd_pass: 0, loop_cd_no_coda: false };
     while let Some(a) = args.next() {
         let mut v = || args.next().unwrap_or_else(|| { eprintln!("missing value for {a}"); std::process::exit(2) });
@@ -191,6 +193,7 @@ fn parse() -> (String, Opts) {
             "--loop-cd-pass" | "--loopcd-pass" => o.loop_cd_pass = v().parse().expect("loop-cd-pass"),
             "--loop-cd-no-coda" | "--loopcd-no-coda" => o.loop_cd_no_coda = true,
             "--port" => o.port = v().parse().expect("port"),
+            "--streams" => o.streams = v().parse::<usize>().expect("streams").max(1),
             "--ticks" => o.ticks = v().parse().expect("ticks"),
             "--max-kv" => o.max_kv = v().parse().expect("max-kv"),
             "--silence-penalty" => o.silence_penalty = v().parse().expect("silence-penalty"),
@@ -1260,6 +1263,9 @@ fn main() {
         }
         "multistream" => run_multistream(&o),
         "serve" => run_serve(&o),
+        "openai-serve" => openai::run(&openai::Cfg { model: o.model.clone(), ctx: o.ctx, port: o.port, effort: o.effort.clone(), temp: o.temp,
+                                                     top_k: o.top_k, top_p: o.top_p, seed: o.seed, max_gen: o.n_set.then_some(o.n),
+                                                     streams: o.streams, max_mem: o.max_mem }),
         "persona-serve" => persona::run_persona_serve(&o.model, &o.eris, &o.ziz, &o.webui, &o.contexts, o.port, o.ctx),
         "persona-check" => persona::run_persona_check(&o.model, &o.eris, &o.ziz, o.ctx),
         "bench" => {
@@ -1287,6 +1293,7 @@ fn main() {
             bench_batch(&o);
         }
         "check-batch" => check_batch(&o),
+        "check-extend" => check_extend(&o),
         "prof-batch" => prof_batch(&o),
         "bench-offload" => {
             let eng = Engine::load(&o.model, o.ctx);
@@ -1717,6 +1724,135 @@ fn bench_batch(o: &Opts) {
                  stats.kv_bytes as f64 / 1048576.0, stats.cs_bytes as f64 / 1048576.0, stats.act_bytes as f64 / 1048576.0);
         drop(be);
     }
+}
+
+/// `BatchEngine::extend` (continuing live sequences, as a multi-agent server does every turn) against the same tokens
+/// prefilled into a fresh slot in one go: teacher-forcing the next 32 tokens of the text, both must predict alike.
+/// (One position is not enough: the next token of source code is usually near-certain either way.)
+fn check_extend(o: &Opts) {
+    const FORCED: usize = 32;
+    let ring: usize = std::env::var("INK_SWA_RING").ok().and_then(|v| v.parse().ok()).unwrap_or(batch::SWA_RING_BLKS).max(batch::SWA_RING_BLKS);
+    let eng = Engine::load(&o.model, o.ctx.max(8192));
+    let tk = Tokenizer::load(&eng.g);
+    // a fixed text (not a source file that changes): the noise floor the thresholds were calibrated on depends on it
+    let text = std::fs::read_to_string("LICENSE").expect("run from the repo root (uses LICENSE as test text)");
+    let toks = tk.encode(&text, false);
+    let am = |v: &[f32]| v.iter().enumerate().fold((0, f32::MIN), |b, (i, &x)| if x > b.1 { (i, x) } else { b }).0;
+    let lse = |v: &[f32]| { let m = v.iter().cloned().fold(f32::MIN, f32::max); m + v.iter().map(|x| (x - m).exp()).sum::<f32>().ln() };
+    let capped = |v: &[f32]| v.iter().map(|&x| softcap(x, eng.softcap)).collect::<Vec<f32>>();
+    let kl = |test: &[f32], r: &[f32]| { let (l1, l2) = (lse(test), lse(r)); r.iter().zip(test).map(|(b, a)| { let pb = (b - l2).exp(); pb * ((b - l2) - (a - l1)) }).sum::<f32>() };
+
+    // (initial prompt length, extension lengths) per sequence; all sequences of a case are extended together, call by call
+    let cases: &[(&str, &[(usize, &[usize])])] = &[
+        ("short prompt + 1 token", &[(600, &[1])]),
+        ("short prompt + 32", &[(600, &[32])]),
+        ("short prompt 1000 + 64 (crosses 1,024)", &[(1000, &[64])]),
+        ("short prompt + 900", &[(600, &[900])]),
+        ("page-aligned short prompt + 893", &[(608, &[893])]),
+        ("full-window prompt 1024 + 477", &[(1024, &[477])]),
+        ("long prompt (>1,024, engine path) + 700", &[(1500, &[700])]),
+        ("chained calls: 200 + 50 + 50 + 500", &[(200, &[50, 50, 500])]),
+        ("2 sequences packed: 300+1200 & 1300+37", &[(300, &[1200]), (1300, &[37])]),
+        ("4 sequences packed, uneven", &[(100, &[33, 2000]), (2500, &[64]), (1024, &[1]), (40, &[3000])]),
+    ];
+    let need = cases.iter().flat_map(|c| c.1.iter().map(|s| s.0 + s.1.iter().sum::<usize>())).max().unwrap() + FORCED + 1;
+    assert!(toks.len() > need, "test text too short: {} tokens, need {need}", toks.len());
+    println!("=== check-extend: {} test tokens, SWA ring {} pages (extend passes up to {} tokens), {FORCED} teacher-forced tokens per sequence ===", toks.len(), ring, (ring - batch::SWA_RING_BLKS + 1) * batch::KV_BLK);
+
+    let max_mem = BatchEngine::safe_mem_limit(&eng, o.max_mem);
+    let full_pages = 8 * eng.max_ctx.div_ceil(batch::KV_BLK) + 16;
+    let mut be = BatchEngine::try_new_with_ring(&eng, 8, eng.max_ctx, 8 * ring + 16, full_pages, true, max_mem, ring).unwrap();
+    let mut all_ok = true;
+    for (name, seqs) in cases {
+        let prompts: Vec<(usize, &[u32], usize)> = seqs.iter().enumerate().map(|(i, s)| (i, &toks[..s.0], 1)).collect();
+        let (mut ext, _, _) = be.prefill_packed(&prompts, None);
+        let (mut ext_toks, mut ext_time) = (0usize, 0f64);
+        for r in 0..seqs.iter().map(|s| s.1.len()).max().unwrap() {
+            let work: Vec<(usize, &[u32])> = seqs.iter().enumerate().filter(|(_, s)| r < s.1.len())
+                .map(|(i, s)| { let p = ext[i].pos; (i, &toks[p..p + s.1[r]]) }).collect();
+            let (n, dt) = be.extend(&mut ext, &work, None);
+            ext_toks += n;
+            ext_time += dt.as_secs_f64();
+        }
+        if ext_toks >= 400 { println!("  ({name}: extend {ext_toks} tok @ {:.0} tok/s)", ext_toks as f64 / ext_time); }
+        let bp: Vec<(usize, &[u32], usize)> = ext.iter().enumerate().map(|(i, s)| (i, &toks[..s.pos], 1)).collect();
+        let (mut base, _, _) = be.prefill_packed(&bp, None);
+        let n = ext.len();
+        let kv_err: Vec<(f32, f32)> = (0..n).map(|i| kv_divergence(&be, &ext[i], &base[i])).collect();
+        let (mut agree, mut kl_sum, mut kl_max) = (vec![0usize; n], vec![0f32; n], vec![0f32; n]);
+        for _ in 0..FORCED {
+            for s in ext.iter_mut().chain(base.iter_mut()) { s.next_tok = toks[s.pos]; }
+            let (le, lb) = (be.step_logits(&mut ext), be.step_logits(&mut base));
+            for i in 0..n {
+                let (a, b) = (capped(&le[i]), capped(&lb[i]));
+                if am(&a) == am(&b) { agree[i] += 1; }
+                let k = kl(&a, &b);
+                kl_sum[i] += k;
+                kl_max[i] = kl_max[i].max(k);
+            }
+        }
+        for i in 0..n {
+            let (kv_mean, kv_frac) = kv_err[i];
+            // calibrated on LICENSE: correct extend <= 0.027 mean / 0.17% (rings 33 and 49); passes twice the safe span
+            // (SWA ring overwrite) 0.057-0.066 / 0.39-0.78% where they wrap. Predictions are prose: KL is naturally noisier
+            let ok = agree[i] + 3 >= FORCED && kl_sum[i] / FORCED as f32 <= 0.03 && kv_mean < 0.04 && kv_frac < 0.003;
+            all_ok &= ok;
+            let label = if n > 1 { format!("{name} [seq {i}]") } else { name.to_string() };
+            println!("  {label:<46} {:>5} tok | argmax {:>2}/{FORCED} | KL mean {:.5} | K/V rel err mean {kv_mean:.4}, {:.3}% > {KV_TOL}  {}",
+                     ext[i].pos - FORCED, agree[i], kl_sum[i] / FORCED as f32, kv_frac * 100.0, if ok { "ok" } else { "FAIL" });
+        }
+        for s in ext.into_iter().chain(base) { be.release(s); }
+    }
+    println!("{}", if all_ok { "check-extend: PASS" } else { "check-extend: FAIL" });
+    if !all_ok { std::process::exit(1); }
+}
+
+const KV_TOL: f32 = 0.5;
+
+/// Compare two slots' cached K/V vector by vector (every position of the full-attention layers, the live window of the
+/// sliding-window layers): (mean relative L2 error, fraction of vectors above KV_TOL). fp16 pools only.
+/// Two correct prefills of the same tokens already differ a little (GEMM tiling, the odd MoE routing flip in deep
+/// layers), so only aggregates are meaningful.
+fn kv_divergence(be: &BatchEngine, a: &batch::SeqSlot, b: &batch::SeqSlot) -> (f32, f32) {
+    use engine::{EXT, HD, NKV};
+    assert_eq!(a.pos, b.pos);
+    assert!(!engine::KV8.load(std::sync::atomic::Ordering::Relaxed), "kv_divergence reads fp16 pools (not --kv8)");
+    let slot_elems = 2 * NKV * batch::KV_BLK * HD;
+    let f16 = |h: u16| -> f32 {
+        let (s, e, m) = ((h >> 15) as u32, ((h >> 10) & 0x1f) as u32, (h & 0x3ff) as u32);
+        let bits = if e == 0 { if m == 0 { s << 31 } else { let mut e2 = 113u32; let mut m2 = m; while m2 & 0x400 == 0 { m2 <<= 1; e2 -= 1; } (s << 31) | (e2 << 23) | ((m2 & 0x3ff) << 13) } }
+                   else if e == 31 { (s << 31) | 0x7f80_0000 | (m << 13) } else { (s << 31) | ((e + 112) << 23) | (m << 13) };
+        f32::from_bits(bits)
+    };
+    let (mut sum, mut bad, mut total) = (0f64, 0usize, 0usize);
+    let mut cmp = |pool: &objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn MTLBuffer>>, cap: usize, layer: usize, pa: u32, pb: u32, off: usize| {
+        let base = pool.contents().as_ptr() as *const u16;
+        for kv in 0..2 {
+            for g in 0..NKV {
+                let at = |pid: u32| (layer * cap + pid as usize) * slot_elems + (kv * NKV + g) * (batch::KV_BLK * HD) + off * HD;
+                let (ia, ib) = (at(pa), at(pb));
+                let (mut d2, mut n2) = (0f32, 0f32);
+                for d in 0..HD {
+                    let (x, y) = unsafe { (f16(*base.add(ia + d)), f16(*base.add(ib + d))) };
+                    d2 += (x - y) * (x - y);
+                    n2 += y * y;
+                }
+                let rel = d2.sqrt() / (n2.sqrt() + 1e-3);
+                sum += rel as f64;
+                total += 1;
+                if rel > KV_TOL { bad += 1; }
+            }
+        }
+    };
+    for p in 0..a.pos {
+        let (blk, off) = (p / batch::KV_BLK, p % batch::KV_BLK);
+        for l in 0..batch::N_FULL { cmp(&be.pool.full, be.pool.full_cap, l, a.full_pages[blk], b.full_pages[blk], off); }
+        if p + EXT >= a.pos {
+            let r = blk % a.ring;
+            for l in 0..batch::N_SWA { cmp(&be.pool.swa, be.pool.swa_cap, l, a.swa_pages[r], b.swa_pages[r], off); }
+        }
+    }
+    ((sum / total.max(1) as f64) as f32, bad as f32 / total.max(1) as f32)
 }
 
 fn check_batch(o: &Opts) {

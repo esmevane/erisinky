@@ -153,7 +153,8 @@ pub fn run_kv_probe(
     let kv_backup = backup_kv_full(eng, &full_slots, n);
 
     // 4. Exact FP16 reference decode
-    let (ref_toks, ref_logits, ref_routes, ref_ms) = run_reference_decode(eng, &snap, n, first_tok, d);
+    let (ref_toks, ref_logits, ref_routes, ref_ms) =
+        run_reference_decode(eng, &snap, n, first_tok, d);
     let check_eval = eval_decode(eng, &snap, n, &ref_toks, &ref_logits, d);
     println!(
         "Reference FP16 decode: {d} steps @ {ref_ms:.2} ms/step | rerun check: argmax {}/{} worst KL {:.2e}",
@@ -572,7 +573,7 @@ fn erf_f64(x: f64) -> f64 {
     if ax > 6.0 {
         return sign;
     }
-    const TWO_OVER_SQRT_PI: f64 = 1.1283791670955126;
+    const TWO_OVER_SQRT_PI: f64 = std::f64::consts::FRAC_2_SQRT_PI;
     if ax <= 3.5 {
         // Positive-term series: erf(x) = (2/sqrt(pi)) * exp(-x^2) * sum_{k>=0} (2^k x^{2k+1}) / (2k+1)!!
         let x2 = 2.0 * ax * ax;
@@ -1079,13 +1080,32 @@ fn build_needle_prompt(tk: &Tokenizer, target_toks: usize) -> String {
         "autonomous glider thermal soaring heuristics",
     ];
     let sites = [
-        "Reykjavik", "Tromso", "Valparaiso", "Dunedin", "Sapporo", "Halifax",
-        "Antofagasta", "Brest", "Nagasaki", "Hobart", "Bergen", "Ushuaia",
+        "Reykjavik",
+        "Tromso",
+        "Valparaiso",
+        "Dunedin",
+        "Sapporo",
+        "Halifax",
+        "Antofagasta",
+        "Brest",
+        "Nagasaki",
+        "Hobart",
+        "Bergen",
+        "Ushuaia",
     ];
     let components = [
-        "capacitor bank", "FPGA crossbar", "quartz oscillator", "cryocooler manifold",
-        "optical circulator", "titanium bulkhead", "differential amplifier", "bus arbiter",
-        "ceramic insulator", "piezo actuator", "waveguide coupler", "pressure transducer",
+        "capacitor bank",
+        "FPGA crossbar",
+        "quartz oscillator",
+        "cryocooler manifold",
+        "optical circulator",
+        "titanium bulkhead",
+        "differential amplifier",
+        "bus arbiter",
+        "ceramic insulator",
+        "piezo actuator",
+        "waveguide coupler",
+        "pressure transducer",
     ];
 
     let mut body = String::with_capacity(target_toks * 5);
@@ -1189,7 +1209,11 @@ fn build_anti_query_key(queries: &[[f32; HD]], lut: &[f32]) -> ([u16; HD], f32) 
         // Initialize with negative mean of unit queries
         u = [0.0f64; HD];
         for q in queries {
-            let nrm = (0..HD).map(|c| (q[c] as f64).powi(2)).sum::<f64>().sqrt().max(1e-9);
+            let nrm = (0..HD)
+                .map(|c| (q[c] as f64).powi(2))
+                .sum::<f64>()
+                .sqrt()
+                .max(1e-9);
             for c in 0..HD {
                 u[c] -= q[c] as f64 / nrm;
             }
@@ -1269,7 +1293,13 @@ fn fill_head_far_const(
     }
 }
 
-fn compute_head_far_mean(bak: &KvFullBackup, fi: usize, g: usize, r0: usize, lut: &[f32]) -> ([u16; HD], [u16; HD]) {
+fn compute_head_far_mean(
+    bak: &KvFullBackup,
+    fi: usize,
+    g: usize,
+    r0: usize,
+    lut: &[f32],
+) -> ([u16; HD], [u16; HD]) {
     let mut km = [0.0f64; HD];
     let mut vm = [0.0f64; HD];
     for pos in 0..r0 {
@@ -1308,12 +1338,18 @@ fn probe_heads(
     println!("  PROBE 1 [heads]: Per-Slot & Per-Head DuoAttention Retrieval Map");
     println!("--------------------------------------------------------------------------------");
     if r0 < 64 {
-        println!("  [skip] need prompt > EXT+64 ({}) tokens for far-key map (got n={n})", EXT + 64);
+        println!(
+            "  [skip] need prompt > EXT+64 ({}) tokens for far-key map (got n={n})",
+            EXT + 64
+        );
         return;
     }
 
     let n_full = full_slots.len();
-    println!("Full-attention slot map ({n_full} slots, {} KV heads total):", n_full * NKV);
+    println!(
+        "Full-attention slot map ({n_full} slots, {} KV heads total):",
+        n_full * NKV
+    );
     for s in full_slots {
         println!(
             "  fi={}  slot={:2}  layer={}  (phys={}, pass={})",
@@ -1327,7 +1363,11 @@ fn probe_heads(
         let (buf, cap) = qc.as_ref().expect("qcap missing in probe_heads");
         (buf.contents().as_ptr() as usize, *cap)
     };
-    let q_start = if has_decode_qcap { n } else { n.saturating_sub(d.min(32)) };
+    let q_start = if has_decode_qcap {
+        n
+    } else {
+        n.saturating_sub(d.min(32))
+    };
     let q_end = if has_decode_qcap { n + d } else { n };
 
     let mut k_dead = vec![vec![[0u16; HD]; NKV]; n_full];
@@ -1503,7 +1543,8 @@ fn probe_heads(
                     }
                     let ln_far = (far_end as f64).ln().max(1.0);
                     for hh in 0..3 {
-                        let sink = read_qcap_query(qcap_ptr, ncap, fi, pos, g * 3 + hh, lut, &mut q);
+                        let sink =
+                            read_qcap_query(qcap_ptr, ncap, fi, pos, g * 3 + hh, lut, &mut q);
                         let mut mx = sink;
                         for j in 0..k_end {
                             let s = dot128(&q, &keys[j * HD..(j + 1) * HD]);
@@ -1608,12 +1649,19 @@ fn probe_heads(
     let mut ranked: Vec<usize> = (0..n_heads).collect();
     ranked.sort_by(|&a, &b| stats[b].single_kl_mean.total_cmp(&stats[a].single_kl_mean));
 
-    println!(
-        "\n  Ranked 64 Heads (top 24 + bottom 8 shown; all 64 used in sweeps):"
-    );
+    println!("\n  Ranked 64 Heads (top 24 + bottom 8 shown; all 64 used in sweeps):");
     println!(
         "  {:>4}  {:>12} {:>2} | {:>8} {:>8} {:>7} {:>6} | {:>9} {:>9} {:>5}",
-        "rank", "layer(pass)", "g", "far_mass", "max_mass", "far_pk", "H/lnN", "1h KL", "1h max", "agr"
+        "rank",
+        "layer(pass)",
+        "g",
+        "far_mass",
+        "max_mass",
+        "far_pk",
+        "H/lnN",
+        "1h KL",
+        "1h max",
+        "agr"
     );
     for (rank, &idx) in ranked.iter().enumerate() {
         if rank >= 24 && rank < n_heads.saturating_sub(8) {
@@ -1643,7 +1691,15 @@ fn probe_heads(
     println!("\n[1D] Ranked DuoAttention Head-Budget Sweeps ({d} decode steps, exact 256K GiB):");
     println!(
         "  {:>6} {:>5} {:>10} | {:>9} {:>8} {:>5} | {:>9} {:>9} {:>6}",
-        "keep%", "heads", "collapsed", "256K full", "256K tot", "compr", "mean KL", "worst KL", "agree"
+        "keep%",
+        "heads",
+        "collapsed",
+        "256K full",
+        "256K tot",
+        "compr",
+        "mean KL",
+        "worst KL",
+        "agree"
     );
     let swa_mib = ((N_SLOT - n_full) * EXT * 2 * NKV * HD * 2) as f64 / 1048576.0;
     let base_full_mib = (n_full * CTX_256K * 2 * NKV * HD * 2) as f64 / 1048576.0;
@@ -1675,7 +1731,14 @@ fn probe_heads(
                     let fi = idx / NKV;
                     let g = idx % NKV;
                     if use_centroid {
-                        fill_head_far_const(eng, &full_slots[fi], g, r0, &k_mean[fi][g], &v_mean[fi][g]);
+                        fill_head_far_const(
+                            eng,
+                            &full_slots[fi],
+                            g,
+                            r0,
+                            &k_mean[fi][g],
+                            &v_mean[fi][g],
+                        );
                     } else {
                         fill_head_far_const(eng, &full_slots[fi], g, r0, &k_dead[fi][g], &zero_v);
                     }
@@ -1700,8 +1763,13 @@ fn probe_heads(
     }
 
     // Print exact 64-head retrieval bitmaps for 50% and 25%
-    println!("\n[1E] Exact 64-Head DuoAttention Retrieval Bitmaps ('#'=full 256K, '.'=local 1024):");
-    for &(label, keep_k) in &[("Top-50% (32/64)", n_heads / 2), ("Top-25% (16/64)", n_heads / 4)] {
+    println!(
+        "\n[1E] Exact 64-Head DuoAttention Retrieval Bitmaps ('#'=full 256K, '.'=local 1024):"
+    );
+    for &(label, keep_k) in &[
+        ("Top-50% (32/64)", n_heads / 2),
+        ("Top-25% (16/64)", n_heads / 4),
+    ] {
         let mut keep_mask = vec![false; n_heads];
         for &idx in ranked.iter().take(keep_k) {
             keep_mask[idx] = true;
@@ -1899,14 +1967,22 @@ fn apply_full_quant_range(
                 let g = task % NKV;
                 let (kb, vb) = bases_ref[fi];
                 for (kv, base_off, mode) in [(0usize, kb, k_mode), (1usize, vb, v_mode)] {
-                    let s1 = rademacher_signs(((fi as u64) << 16) ^ ((kv as u64) << 8) ^ g as u64 ^ 0x1111);
-                    let s2 = rademacher_signs(((fi as u64) << 16) ^ ((kv as u64) << 8) ^ g as u64 ^ 0x7777);
+                    let s1 = rademacher_signs(
+                        ((fi as u64) << 16) ^ ((kv as u64) << 8) ^ g as u64 ^ 0x1111,
+                    );
+                    let s2 = rademacher_signs(
+                        ((fi as u64) << 16) ^ ((kv as u64) << 8) ^ g as u64 ^ 0x7777,
+                    );
                     let dst_head = unsafe { (dst_base as *mut u16).add(base_off + g * cap * HD) };
                     for pos in pos_from..pos_to {
                         let src = bak.row(fi, kv, g, pos);
                         if matches!(mode, QuantMode::Exact) {
                             unsafe {
-                                std::ptr::copy_nonoverlapping(src.as_ptr(), dst_head.add(pos * HD), HD);
+                                std::ptr::copy_nonoverlapping(
+                                    src.as_ptr(),
+                                    dst_head.add(pos * HD),
+                                    HD,
+                                );
                             }
                             continue;
                         }
@@ -1915,7 +1991,8 @@ fn apply_full_quant_range(
                             x[c] = lut[src[c] as usize];
                         }
                         let xq = quantize_vec(&x, mode, &s1, &s2, lm);
-                        let out = unsafe { std::slice::from_raw_parts_mut(dst_head.add(pos * HD), HD) };
+                        let out =
+                            unsafe { std::slice::from_raw_parts_mut(dst_head.add(pos * HD), HD) };
                         for c in 0..HD {
                             out[c] = f32_to_f16(xq[c]);
                         }
@@ -2040,7 +2117,10 @@ fn probe_rotquant(
             ("LM-4bit (4.125b)", QuantMode::WhtLloydMax(4)),
         ];
         println!("\n[2A] Key Inner-Product Unbiasedness & RMSE on Real (q, k) Pairs (pos={qpos}, all 64 heads):");
-        println!("  {:>20} | {:>10} {:>10} {:>10}", "quantizer", "mean bias", "dot RMSE", "rel RMSE");
+        println!(
+            "  {:>20} | {:>10} {:>10} {:>10}",
+            "quantizer", "mean bias", "dot RMSE", "rel RMSE"
+        );
         for &(name, mode) in &q_modes {
             let mut sum_err = 0.0f64;
             let mut sum_sq = 0.0f64;
@@ -2076,38 +2156,119 @@ fn probe_rotquant(
             let bias = sum_err / cnt.max(1) as f64;
             let rmse = (sum_sq / cnt.max(1) as f64).sqrt();
             let rel = (sum_sq / sum_ref2.max(1e-18)).sqrt();
-            println!("  {:>20} | {:+10.5} {:10.5} {:9.2}%", name, bias, rmse, rel * 100.0);
+            println!(
+                "  {:>20} | {:+10.5} {:10.5} {:9.2}%",
+                name,
+                bias,
+                rmse,
+                rel * 100.0
+            );
         }
     }
 
     // 2B. End-to-end Engine decode sweeps on kv_full
-    let full_256k_mib_for = |far_k: QuantMode, far_v: QuantMode, loc_k: QuantMode, loc_v: QuantMode| -> (f64, f64) {
-        let far_b = 0.5 * (far_k.eff_bits_per_val() + far_v.eff_bits_per_val());
-        let loc_b = 0.5 * (loc_k.eff_bits_per_val() + loc_v.eff_bits_per_val());
-        let far_toks = (CTX_256K - EXT) as f64;
-        let loc_toks = EXT as f64;
-        let elems_per_tok = (n_full * 2 * NKV * HD) as f64;
-        let bytes = elems_per_tok * (far_toks * far_b + loc_toks * loc_b) / 8.0;
-        let eff_b = (far_toks * far_b + loc_toks * loc_b) / CTX_256K as f64;
-        (eff_b, bytes / 1048576.0)
-    };
+    let full_256k_mib_for =
+        |far_k: QuantMode, far_v: QuantMode, loc_k: QuantMode, loc_v: QuantMode| -> (f64, f64) {
+            let far_b = 0.5 * (far_k.eff_bits_per_val() + far_v.eff_bits_per_val());
+            let loc_b = 0.5 * (loc_k.eff_bits_per_val() + loc_v.eff_bits_per_val());
+            let far_toks = (CTX_256K - EXT) as f64;
+            let loc_toks = EXT as f64;
+            let elems_per_tok = (n_full * 2 * NKV * HD) as f64;
+            let bytes = elems_per_tok * (far_toks * far_b + loc_toks * loc_b) / 8.0;
+            let eff_b = (far_toks * far_b + loc_toks * loc_b) / CTX_256K as f64;
+            (eff_b, bytes / 1048576.0)
+        };
 
     let full_configs: Vec<(&str, QuantMode, QuantMode, QuantMode, QuantMode)> = vec![
-        ("K4V4 uniform (no rot)", QuantMode::UniformNoRot(4), QuantMode::UniformNoRot(4), QuantMode::UniformNoRot(4), QuantMode::UniformNoRot(4)),
-        ("K4V4 WHT-uniform", QuantMode::WhtUniform(4), QuantMode::WhtUniform(4), QuantMode::WhtUniform(4), QuantMode::WhtUniform(4)),
-        ("K4V4 WHT-LloydMax", QuantMode::WhtLloydMax(4), QuantMode::WhtLloydMax(4), QuantMode::WhtLloydMax(4), QuantMode::WhtLloydMax(4)),
-        ("K4V2 WHT-LloydMax", QuantMode::WhtLloydMax(4), QuantMode::WhtLloydMax(2), QuantMode::WhtLloydMax(4), QuantMode::WhtLloydMax(2)),
-        ("K3V3 WHT-LloydMax", QuantMode::WhtLloydMax(3), QuantMode::WhtLloydMax(3), QuantMode::WhtLloydMax(3), QuantMode::WhtLloydMax(3)),
-        ("K2+QJL1 / V3 WHT-LM", QuantMode::WhtLmPlusQjl(2), QuantMode::WhtLloydMax(3), QuantMode::WhtLmPlusQjl(2), QuantMode::WhtLloydMax(3)),
-        ("K3V2 WHT-LloydMax", QuantMode::WhtLloydMax(3), QuantMode::WhtLloydMax(2), QuantMode::WhtLloydMax(3), QuantMode::WhtLloydMax(2)),
-        ("K2V2 WHT-LloydMax", QuantMode::WhtLloydMax(2), QuantMode::WhtLloydMax(2), QuantMode::WhtLloydMax(2), QuantMode::WhtLloydMax(2)),
-        ("K1+QJL1 / V2 WHT-LM", QuantMode::WhtLmPlusQjl(1), QuantMode::WhtLloydMax(2), QuantMode::WhtLmPlusQjl(1), QuantMode::WhtLloydMax(2)),
-        ("Tiered: far K2V2 + loc K4V4", QuantMode::WhtLloydMax(2), QuantMode::WhtLloydMax(2), QuantMode::WhtLloydMax(4), QuantMode::WhtLloydMax(4)),
-        ("Tiered: far K2V2 + loc FP16", QuantMode::WhtLloydMax(2), QuantMode::WhtLloydMax(2), QuantMode::Exact, QuantMode::Exact),
-        ("Tiered: far K3V2 + loc FP16", QuantMode::WhtLloydMax(3), QuantMode::WhtLloydMax(2), QuantMode::Exact, QuantMode::Exact),
+        (
+            "K4V4 uniform (no rot)",
+            QuantMode::UniformNoRot(4),
+            QuantMode::UniformNoRot(4),
+            QuantMode::UniformNoRot(4),
+            QuantMode::UniformNoRot(4),
+        ),
+        (
+            "K4V4 WHT-uniform",
+            QuantMode::WhtUniform(4),
+            QuantMode::WhtUniform(4),
+            QuantMode::WhtUniform(4),
+            QuantMode::WhtUniform(4),
+        ),
+        (
+            "K4V4 WHT-LloydMax",
+            QuantMode::WhtLloydMax(4),
+            QuantMode::WhtLloydMax(4),
+            QuantMode::WhtLloydMax(4),
+            QuantMode::WhtLloydMax(4),
+        ),
+        (
+            "K4V2 WHT-LloydMax",
+            QuantMode::WhtLloydMax(4),
+            QuantMode::WhtLloydMax(2),
+            QuantMode::WhtLloydMax(4),
+            QuantMode::WhtLloydMax(2),
+        ),
+        (
+            "K3V3 WHT-LloydMax",
+            QuantMode::WhtLloydMax(3),
+            QuantMode::WhtLloydMax(3),
+            QuantMode::WhtLloydMax(3),
+            QuantMode::WhtLloydMax(3),
+        ),
+        (
+            "K2+QJL1 / V3 WHT-LM",
+            QuantMode::WhtLmPlusQjl(2),
+            QuantMode::WhtLloydMax(3),
+            QuantMode::WhtLmPlusQjl(2),
+            QuantMode::WhtLloydMax(3),
+        ),
+        (
+            "K3V2 WHT-LloydMax",
+            QuantMode::WhtLloydMax(3),
+            QuantMode::WhtLloydMax(2),
+            QuantMode::WhtLloydMax(3),
+            QuantMode::WhtLloydMax(2),
+        ),
+        (
+            "K2V2 WHT-LloydMax",
+            QuantMode::WhtLloydMax(2),
+            QuantMode::WhtLloydMax(2),
+            QuantMode::WhtLloydMax(2),
+            QuantMode::WhtLloydMax(2),
+        ),
+        (
+            "K1+QJL1 / V2 WHT-LM",
+            QuantMode::WhtLmPlusQjl(1),
+            QuantMode::WhtLloydMax(2),
+            QuantMode::WhtLmPlusQjl(1),
+            QuantMode::WhtLloydMax(2),
+        ),
+        (
+            "Tiered: far K2V2 + loc K4V4",
+            QuantMode::WhtLloydMax(2),
+            QuantMode::WhtLloydMax(2),
+            QuantMode::WhtLloydMax(4),
+            QuantMode::WhtLloydMax(4),
+        ),
+        (
+            "Tiered: far K2V2 + loc FP16",
+            QuantMode::WhtLloydMax(2),
+            QuantMode::WhtLloydMax(2),
+            QuantMode::Exact,
+            QuantMode::Exact,
+        ),
+        (
+            "Tiered: far K3V2 + loc FP16",
+            QuantMode::WhtLloydMax(3),
+            QuantMode::WhtLloydMax(2),
+            QuantMode::Exact,
+            QuantMode::Exact,
+        ),
     ];
 
-    println!("\n[2B] Full-Attention KV Quantization End-to-End Decode ({d} steps, SWA exact FP16):");
+    println!(
+        "\n[2B] Full-Attention KV Quantization End-to-End Decode ({d} steps, SWA exact FP16):"
+    );
     println!(
         "  {:>28} | {:>6} {:>10} | {:>9} {:>9} {:>6}",
         "configuration", "b/val", "256K full", "mean KL", "worst KL", "agree"
@@ -2134,10 +2295,26 @@ fn probe_rotquant(
             "SWA outer config", "b/val", "SWA total", "mean KL", "worst KL", "agree"
         );
         let swa_configs = [
-            ("SWA outer WHT-LM K4V4", QuantMode::WhtLloydMax(4), QuantMode::WhtLloydMax(4)),
-            ("SWA outer WHT-LM K3V3", QuantMode::WhtLloydMax(3), QuantMode::WhtLloydMax(3)),
-            ("SWA outer WHT-LM K3V2", QuantMode::WhtLloydMax(3), QuantMode::WhtLloydMax(2)),
-            ("SWA outer WHT-LM K2V2", QuantMode::WhtLloydMax(2), QuantMode::WhtLloydMax(2)),
+            (
+                "SWA outer WHT-LM K4V4",
+                QuantMode::WhtLloydMax(4),
+                QuantMode::WhtLloydMax(4),
+            ),
+            (
+                "SWA outer WHT-LM K3V3",
+                QuantMode::WhtLloydMax(3),
+                QuantMode::WhtLloydMax(3),
+            ),
+            (
+                "SWA outer WHT-LM K3V2",
+                QuantMode::WhtLloydMax(3),
+                QuantMode::WhtLloydMax(2),
+            ),
+            (
+                "SWA outer WHT-LM K2V2",
+                QuantMode::WhtLloydMax(2),
+                QuantMode::WhtLloydMax(2),
+            ),
         ];
         for &(name, km, vm) in &swa_configs {
             eng.restore(snap);
@@ -2168,7 +2345,13 @@ fn probe_rotquant(
 
 /// Fast k-means on a subset of indices `indices` of `keys` (`[N][HD]`).
 /// Returns `k` clusters as `Vec<Vec<usize>>` (original positions).
-fn fast_kmeans_subset(keys: &[f32], indices: &[usize], k: usize, iters: usize, seed: u64) -> Vec<Vec<usize>> {
+fn fast_kmeans_subset(
+    keys: &[f32],
+    indices: &[usize],
+    k: usize,
+    iters: usize,
+    seed: u64,
+) -> Vec<Vec<usize>> {
     let m = indices.len();
     if m == 0 {
         return Vec::new();
@@ -2186,7 +2369,9 @@ fn fast_kmeans_subset(keys: &[f32], indices: &[usize], k: usize, iters: usize, s
     let mut cents = vec![0.0f32; k * HD];
     let step = (m as f64) / (k as f64);
     for c in 0..k {
-        let j = ((c as f64 * step) as usize + (splitmix64(&mut st) as usize % (step.ceil() as usize).max(1))) % m;
+        let j = ((c as f64 * step) as usize
+            + (splitmix64(&mut st) as usize % (step.ceil() as usize).max(1)))
+            % m;
         let idx = indices[j];
         cents[c * HD..(c + 1) * HD].copy_from_slice(&keys[idx * HD..(idx + 1) * HD]);
     }
@@ -2302,12 +2487,19 @@ fn cluster_far_keys_2level(
     let total_rest = rest.len().max(1) as f64;
     let mut alloc: Vec<usize> = coarse
         .iter()
-        .map(|b| (((b.len() as f64 / total_rest) * m_clust as f64).round() as usize).clamp(1, b.len()))
+        .map(|b| {
+            (((b.len() as f64 / total_rest) * m_clust as f64).round() as usize).clamp(1, b.len())
+        })
         .collect();
     // Adjust sum(alloc) to match m_clust closely
     let mut cur_sum: usize = alloc.iter().sum();
     while cur_sum > m_clust {
-        if let Some((bi, _)) = alloc.iter().enumerate().filter(|&(_, &a)| a > 1).max_by_key(|&(_, &a)| a) {
+        if let Some((bi, _)) = alloc
+            .iter()
+            .enumerate()
+            .filter(|&(_, &a)| a > 1)
+            .max_by_key(|&(_, &a)| a)
+        {
             alloc[bi] -= 1;
             cur_sum -= 1;
         } else {
@@ -2329,7 +2521,13 @@ fn cluster_far_keys_2level(
     }
 
     for (bi, bucket) in coarse.into_iter().enumerate() {
-        let sub = fast_kmeans_subset(keys, &bucket, alloc[bi], 4, seed ^ ((bi as u64 + 1) * 0x9E37));
+        let sub = fast_kmeans_subset(
+            keys,
+            &bucket,
+            alloc[bi],
+            4,
+            seed ^ ((bi as u64 + 1) * 0x9E37),
+        );
         result.extend(sub);
     }
     result
@@ -2354,7 +2552,10 @@ fn probe_centroid(
     println!("  PROBE 3A [centroid]: No-RoPE Weighted Centroid Merging ((k_c, v_c, ln w_c))");
     println!("--------------------------------------------------------------------------------");
     if r0 < 128 {
-        println!("  [skip] need prompt > EXT+128 ({}) tokens for centroid merging (got n={n})", EXT + 128);
+        println!(
+            "  [skip] need prompt > EXT+128 ({}) tokens for centroid merging (got n={n})",
+            EXT + 128
+        );
         return;
     }
     println!(
@@ -2401,7 +2602,17 @@ fn probe_centroid(
 
     println!(
         "\n  {:>18} | {:>5} {:>9} {:>9} | {:>7} {:>7} {:>7} {:>7} | {:>9} {:>9} {:>6}",
-        "config", "M/hd", "256K FP16", "256K +Q4", "rel-L2", "cos", "LSE err", "cl-TV", "E2E KL", "E2E max", "agree"
+        "config",
+        "M/hd",
+        "256K FP16",
+        "256K +Q4",
+        "rel-L2",
+        "cos",
+        "LSE err",
+        "cl-TV",
+        "E2E KL",
+        "E2E max",
+        "agree"
     );
 
     for &(label, ratio, out_frac) in &configs {
@@ -2478,8 +2689,16 @@ fn probe_centroid(
                         }
                         for &j in cl {
                             unsafe {
-                                std::ptr::copy_nonoverlapping(kh.as_ptr(), k_dst_base.add(j * HD), HD);
-                                std::ptr::copy_nonoverlapping(vh.as_ptr(), v_dst_base.add(j * HD), HD);
+                                std::ptr::copy_nonoverlapping(
+                                    kh.as_ptr(),
+                                    k_dst_base.add(j * HD),
+                                    HD,
+                                );
+                                std::ptr::copy_nonoverlapping(
+                                    vh.as_ptr(),
+                                    v_dst_base.add(j * HD),
+                                    HD,
+                                );
                             }
                         }
                     }
@@ -2487,8 +2706,16 @@ fn probe_centroid(
                     // Restore local 1024 exact (in case anything touched it)
                     for j in r0..n {
                         unsafe {
-                            std::ptr::copy_nonoverlapping(bak.row(fi, 0, g, j).as_ptr(), k_dst_base.add(j * HD), HD);
-                            std::ptr::copy_nonoverlapping(bak.row(fi, 1, g, j).as_ptr(), v_dst_base.add(j * HD), HD);
+                            std::ptr::copy_nonoverlapping(
+                                bak.row(fi, 0, g, j).as_ptr(),
+                                k_dst_base.add(j * HD),
+                                HD,
+                            );
+                            std::ptr::copy_nonoverlapping(
+                                bak.row(fi, 1, g, j).as_ptr(),
+                                v_dst_base.add(j * HD),
+                                HD,
+                            );
                         }
                     }
 
@@ -2504,7 +2731,8 @@ fn probe_centroid(
                     for &pos in q_eval_ref {
                         let k_end = (pos + 1).min(n);
                         for hh in 0..3 {
-                            let sink = read_qcap_query(qcap_ptr, ncap, fi, pos, g * 3 + hh, lut, &mut q);
+                            let sink =
+                                read_qcap_query(qcap_ptr, ncap, fi, pos, g * 3 + hh, lut, &mut q);
                             // Exact attention over [0..r0] (far) + [r0..k_end] (local) + sink
                             let mut mx_e = sink;
                             let mut mx_far_e = f32::NEG_INFINITY;
@@ -2539,7 +2767,8 @@ fn probe_centroid(
                             let mut mx_far_a = f32::NEG_INFINITY;
                             let mut sc_c = vec![0.0f32; m_act];
                             for ci in 0..m_act {
-                                let s = dot128(&q, &ck[ci * HD..(ci + 1) * HD]) + (cw[ci] as f32).ln();
+                                let s =
+                                    dot128(&q, &ck[ci * HD..(ci + 1) * HD]) + (cw[ci] as f32).ln();
                                 sc_c[ci] = s;
                                 if s > mx_a {
                                     mx_a = s;
@@ -2612,7 +2841,8 @@ fn probe_centroid(
                         }
                     }
 
-                    let out = unsafe { &mut *(hm_ptr as *mut (f64, f64, f64, f64, usize)).add(idx) };
+                    let out =
+                        unsafe { &mut *(hm_ptr as *mut (f64, f64, f64, f64, usize)).add(idx) };
                     let inv_q = 1.0 / qcnt.max(1) as f64;
                     *out = (
                         sum_l2 * inv_q,
@@ -2633,13 +2863,18 @@ fn probe_centroid(
         let mean_cos: f64 = head_m.iter().map(|x| x.1).sum::<f64>() * inv_h;
         let mean_lse: f64 = head_m.iter().map(|x| x.2).sum::<f64>() * inv_h;
         let mean_tv: f64 = head_m.iter().map(|x| x.3).sum::<f64>() * inv_h;
-        let mean_m: usize = (head_m.iter().map(|x| x.4).sum::<usize>() as f64 * inv_h).round() as usize;
+        let mean_m: usize =
+            (head_m.iter().map(|x| x.4).sum::<usize>() as f64 * inv_h).round() as usize;
 
         // 256K memory extrapolation: local 1024 exact + (256K-1024)/ratio centroids (each centroid + 2-byte fp16 ln(w))
         let cent_256k = ((CTX_256K - EXT) as f64) / (ratio as f64);
         let loc_mib = (n_full * EXT * 2 * NKV * HD * 2) as f64 / 1048576.0;
-        let cent_fp16_mib = (n_full as f64) * cent_256k * (2 * NKV * HD * 2 + NKV * 2) as f64 / 1048576.0;
-        let cent_q4_mib = (n_full as f64) * cent_256k * ((2 * NKV * HD) as f64 * (4.125 / 8.0) + (NKV * 2) as f64) / 1048576.0;
+        let cent_fp16_mib =
+            (n_full as f64) * cent_256k * (2 * NKV * HD * 2 + NKV * 2) as f64 / 1048576.0;
+        let cent_q4_mib = (n_full as f64)
+            * cent_256k
+            * ((2 * NKV * HD) as f64 * (4.125 / 8.0) + (NKV * 2) as f64)
+            / 1048576.0;
 
         println!(
             "  {:>18} | {:5} {:7.1} Mi {:7.1} Mi | {:6.2}% {:7.4} {:7.4} {:7.4} | {:9.5} {:9.5} {:2}/{:<2}",
@@ -2850,7 +3085,10 @@ fn probe_sparse(
     println!("  PROBE 3B [sparse]: Two-Tier Sparse Top-K Page Retrieval + Background Centroid");
     println!("--------------------------------------------------------------------------------");
     if r0 < 256 {
-        println!("  [skip] need prompt > EXT+256 ({}) tokens for sparse page retrieval (got n={n})", EXT + 256);
+        println!(
+            "  [skip] need prompt > EXT+256 ({}) tokens for sparse page retrieval (got n={n})",
+            EXT + 256
+        );
         return;
     }
 
@@ -2893,10 +3131,20 @@ fn probe_sparse(
         if np < 4 {
             continue;
         }
-        println!("\n  === Page size BLK={blk} ({np} far pages, {far_aligned} far tokens aligned) ===");
+        println!(
+            "\n  === Page size BLK={blk} ({np} far pages, {far_aligned} far tokens aligned) ==="
+        );
         println!(
             "  {:>15} {:>5} | {:>8} | {:>8} {:>8} {:>8} | {:>7} {:>11} | {:>9}",
-            "scorer", "top%", "top100R", "L2 FP16", "L2 Q3b", "L2 Q2b", "overlap", "256K SSD/st", "256K idx"
+            "scorer",
+            "top%",
+            "top100R",
+            "L2 FP16",
+            "L2 Q3b",
+            "L2 Q2b",
+            "overlap",
+            "256K SSD/st",
+            "256K idx"
         );
 
         // Per-head results: [scorer_idx: 0..3][frac_idx: 0..5] -> (top100_recall, l2_fp16, l2_q3, l2_q2, overlap)
@@ -2940,7 +3188,8 @@ fn probe_sparse(
                         }
                     }
                     let s1_k = rademacher_signs(((fi as u64) << 16) ^ g as u64 ^ 0x1111);
-                    let s1_v = rademacher_signs(((fi as u64) << 16) ^ (1u64 << 8) ^ g as u64 ^ 0x1111);
+                    let s1_v =
+                        rademacher_signs(((fi as u64) << 16) ^ (1u64 << 8) ^ g as u64 ^ 0x1111);
                     let s2_dummy = [1.0f32; HD];
 
                     // Build compact WHT-2bit key sketch + WHT-3b/2b reconstructed far KV ONCE per head
@@ -2979,7 +3228,8 @@ fn probe_sparse(
                                 yq2[c0 + 2] = q2 * rms_k;
                                 yq2[c0 + 3] = q3 * rms_k;
                                 for u in 0..4 {
-                                    yq3[c0 + u] = quant_nearest(yk[c0 + u] * inv, &lm_ref.c[3]).1 * rms_k;
+                                    yq3[c0 + u] =
+                                        quant_nearest(yk[c0 + u] * inv, &lm_ref.c[3]).1 * rms_k;
                                 }
                             }
                             k_q2[j * HD..(j + 1) * HD].copy_from_slice(&rotate_inv(&yq2, &s1_k));
@@ -3012,8 +3262,16 @@ fn probe_sparse(
                     let mut overlap_cnt = 0usize;
                     let mut q_cnt = 0usize;
                     let mut exact_sc = vec![0.0f32; n];
-                    let mut saved_q = if save_e2e { vec![Vec::new(); n_q] } else { Vec::new() };
-                    let mut saved_w = if save_e2e { vec![Vec::new(); n_q] } else { Vec::new() };
+                    let mut saved_q = if save_e2e {
+                        vec![Vec::new(); n_q]
+                    } else {
+                        Vec::new()
+                    };
+                    let mut saved_w = if save_e2e {
+                        vec![Vec::new(); n_q]
+                    } else {
+                        Vec::new()
+                    };
 
                     for (step_i, &pos) in q_eval_ref.iter().enumerate() {
                         let k_end = (pos + 1).min(n);
@@ -3123,7 +3381,8 @@ fn probe_sparse(
                                         let mut top100_hit = 0.0f64;
                                         for &j in far_idx.iter().take(top100) {
                                             if is_kept[j / blk] {
-                                                top100_hit += (exact_sc[j] - mx_e).exp() as f64 * inv_ze;
+                                                top100_hit +=
+                                                    (exact_sc[j] - mx_e).exp() as f64 * inv_ze;
                                             }
                                         }
                                         let rec = if top100_mass_tot > 1e-12 {
@@ -3159,65 +3418,66 @@ fn probe_sparse(
                                             f32::NEG_INFINITY
                                         };
 
-                                        let eval_variant = |fk: &[f32], fv: &[f32], use_exact_sc: bool| -> f64 {
-                                            let mut mx = sink.max(bg_logit);
-                                            for &p in order.iter().take(kp) {
-                                                for j in p * blk..(p + 1) * blk {
-                                                    let s = if use_exact_sc {
-                                                        exact_sc[j]
-                                                    } else {
-                                                        dot128(q, &fk[j * HD..(j + 1) * HD])
-                                                    };
-                                                    if s > mx {
-                                                        mx = s;
+                                        let eval_variant =
+                                            |fk: &[f32], fv: &[f32], use_exact_sc: bool| -> f64 {
+                                                let mut mx = sink.max(bg_logit);
+                                                for &p in order.iter().take(kp) {
+                                                    for j in p * blk..(p + 1) * blk {
+                                                        let s = if use_exact_sc {
+                                                            exact_sc[j]
+                                                        } else {
+                                                            dot128(q, &fk[j * HD..(j + 1) * HD])
+                                                        };
+                                                        if s > mx {
+                                                            mx = s;
+                                                        }
                                                     }
                                                 }
-                                            }
-                                            for j in far_aligned..k_end {
-                                                if exact_sc[j] > mx {
-                                                    mx = exact_sc[j];
+                                                for j in far_aligned..k_end {
+                                                    if exact_sc[j] > mx {
+                                                        mx = exact_sc[j];
+                                                    }
                                                 }
-                                            }
-                                            let mut z = (sink - mx).exp() as f64;
-                                            let mut o = [0.0f64; HD];
-                                            if bg_cnt > 0 {
-                                                let w = (bg_logit - mx).exp() as f64;
-                                                z += w;
-                                                for c in 0..HD {
-                                                    o[c] += w * bg_vf[c] as f64;
-                                                }
-                                            }
-                                            for &p in order.iter().take(kp) {
-                                                for j in p * blk..(p + 1) * blk {
-                                                    let s = if use_exact_sc {
-                                                        exact_sc[j]
-                                                    } else {
-                                                        dot128(q, &fk[j * HD..(j + 1) * HD])
-                                                    };
-                                                    let w = (s - mx).exp() as f64;
+                                                let mut z = (sink - mx).exp() as f64;
+                                                let mut o = [0.0f64; HD];
+                                                if bg_cnt > 0 {
+                                                    let w = (bg_logit - mx).exp() as f64;
                                                     z += w;
-                                                    let vr = &fv[j * HD..(j + 1) * HD];
+                                                    for c in 0..HD {
+                                                        o[c] += w * bg_vf[c] as f64;
+                                                    }
+                                                }
+                                                for &p in order.iter().take(kp) {
+                                                    for j in p * blk..(p + 1) * blk {
+                                                        let s = if use_exact_sc {
+                                                            exact_sc[j]
+                                                        } else {
+                                                            dot128(q, &fk[j * HD..(j + 1) * HD])
+                                                        };
+                                                        let w = (s - mx).exp() as f64;
+                                                        z += w;
+                                                        let vr = &fv[j * HD..(j + 1) * HD];
+                                                        for c in 0..HD {
+                                                            o[c] += w * vr[c] as f64;
+                                                        }
+                                                    }
+                                                }
+                                                for j in far_aligned..k_end {
+                                                    let w = (exact_sc[j] - mx).exp() as f64;
+                                                    z += w;
+                                                    let vr = &vals[j * HD..(j + 1) * HD];
                                                     for c in 0..HD {
                                                         o[c] += w * vr[c] as f64;
                                                     }
                                                 }
-                                            }
-                                            for j in far_aligned..k_end {
-                                                let w = (exact_sc[j] - mx).exp() as f64;
-                                                z += w;
-                                                let vr = &vals[j * HD..(j + 1) * HD];
+                                                let inv_z = 1.0 / z.max(1e-30);
+                                                let mut d2 = 0.0f64;
                                                 for c in 0..HD {
-                                                    o[c] += w * vr[c] as f64;
+                                                    let diff = o[c] * inv_z - o_e[c];
+                                                    d2 += diff * diff;
                                                 }
-                                            }
-                                            let inv_z = 1.0 / z.max(1e-30);
-                                            let mut d2 = 0.0f64;
-                                            for c in 0..HD {
-                                                let diff = o[c] * inv_z - o_e[c];
-                                                d2 += diff * diff;
-                                            }
-                                            (d2 / ref_norm2.max(1e-18)).sqrt()
-                                        };
+                                                (d2 / ref_norm2.max(1e-18)).sqrt()
+                                            };
 
                                         acc[si][fi_frac].0 += rec;
                                         acc[si][fi_frac].1 += eval_variant(&keys, &vals, true);
@@ -3258,10 +3518,9 @@ fn probe_sparse(
 
         let inv_h = 1.0 / n_heads as f64;
         for (si, &scorer) in scorers.iter().enumerate() {
-            let idx_256k_mib = (n_heads as f64)
-                * ((CTX_256K - EXT) as f64)
-                * scorer.index_bytes_per_tok_head(blk)
-                / 1048576.0;
+            let idx_256k_mib =
+                (n_heads as f64) * ((CTX_256K - EXT) as f64) * scorer.index_bytes_per_tok_head(blk)
+                    / 1048576.0;
             for (fi_frac, &frac) in fracs.iter().enumerate() {
                 let rec = per_head.iter().map(|x| x[si][fi_frac].0).sum::<f64>() * inv_h;
                 let l2_16 = per_head.iter().map(|x| x[si][fi_frac].1).sum::<f64>() * inv_h;
@@ -3370,14 +3629,15 @@ fn probe_sparse(
                             let g = idx % NKV;
                             let kept_pages = &top_ref[idx][step_i][..kp];
                             let s1_k = rademacher_signs(((fi as u64) << 16) ^ g as u64 ^ 0x1111);
-                            let s1_v = rademacher_signs(((fi as u64) << 16) ^ (1u64 << 8) ^ g as u64 ^ 0x1111);
+                            let s1_v = rademacher_signs(
+                                ((fi as u64) << 16) ^ (1u64 << 8) ^ g as u64 ^ 0x1111,
+                            );
                             let s2_dummy = [1.0f32; HD];
 
                             for kv in 0..2 {
                                 let s1 = if kv == 0 { &s1_k } else { &s1_v };
                                 let dst_head = unsafe {
-                                    (bag_ptr as *mut u16)
-                                        .add(((fi * 2 + kv) * NKV + g) * rows * HD)
+                                    (bag_ptr as *mut u16).add(((fi * 2 + kv) * NKV + g) * rows * HD)
                                 };
                                 let mut bg_sum = tot_far_ref[idx][kv];
                                 let mut row_out = 0usize;
@@ -3477,7 +3737,15 @@ fn probe_sparse(
 // PROBE 4: Cross-Pass Loop Predictability (`blk.11` & `blk.17` pass 0->1->2) & SVD
 // =============================================================================
 
-fn extract_strided_f32(bak: &KvFullBackup, fi: usize, kv: usize, g: usize, n_use: usize, max_rows: usize, lut: &[f32]) -> (Vec<f32>, usize) {
+fn extract_strided_f32(
+    bak: &KvFullBackup,
+    fi: usize,
+    kv: usize,
+    g: usize,
+    n_use: usize,
+    max_rows: usize,
+    lut: &[f32],
+) -> (Vec<f32>, usize) {
     let stride = (n_use / max_rows.max(1)).max(1);
     let mut rows = Vec::with_capacity(n_use.min(max_rows) * HD);
     let mut cnt = 0usize;
@@ -3496,12 +3764,7 @@ fn extract_strided_f32(bak: &KvFullBackup, fi: usize, kv: usize, g: usize, n_use
 
 /// Fit centered OLS `Y ~ X W` on `[0..n_train]` and evaluate out-of-sample on `[n_test_start..n_rows]`.
 /// `x` is `[n_rows][dx]`, `y` is `[n_rows][HD]`. Returns `(oos_r2, res_var_ratio, test_residuals)`.
-fn ols_crosspass_oos(
-    x: &[f32],
-    dx: usize,
-    y: &[f32],
-    n_rows: usize,
-) -> (f64, f64, Vec<f32>) {
+fn ols_crosspass_oos(x: &[f32], dx: usize, y: &[f32], n_rows: usize) -> (f64, f64, Vec<f32>) {
     let n_train = n_rows / 2;
     let gap = 4usize.min(n_rows.saturating_sub(n_train)); // avoid 4-tap conv leakage across split
     let test_start = (n_train + gap).min(n_rows);
@@ -3773,9 +4036,12 @@ fn probe_crosspass(full_slots: &[FullSlotInfo], bak: &KvFullBackup, n: usize, lu
                         if g >= NKV {
                             break;
                         }
-                        let (x0, m0) = extract_strided_f32(bak, passes[0], kv, g, n_use, max_fit, lut);
-                        let (x1, _) = extract_strided_f32(bak, passes[1], kv, g, n_use, max_fit, lut);
-                        let (x2, _) = extract_strided_f32(bak, passes[2], kv, g, n_use, max_fit, lut);
+                        let (x0, m0) =
+                            extract_strided_f32(bak, passes[0], kv, g, n_use, max_fit, lut);
+                        let (x1, _) =
+                            extract_strided_f32(bak, passes[1], kv, g, n_use, max_fit, lut);
+                        let (x2, _) =
+                            extract_strided_f32(bak, passes[2], kv, g, n_use, max_fit, lut);
 
                         let mean_cos = |a: &[f32], b: &[f32]| -> f64 {
                             let mut s = 0.0f64;
@@ -3797,8 +4063,10 @@ fn probe_crosspass(full_slots: &[FullSlotInfo], bak: &KvFullBackup, n: usize, lu
                         let (r2_12, _rv_12, _) = ols_crosspass_oos(&x1, HD, &x2, m0);
                         let mut x01 = vec![0.0f32; m0 * 2 * HD];
                         for i in 0..m0 {
-                            x01[i * 2 * HD..i * 2 * HD + HD].copy_from_slice(&x0[i * HD..(i + 1) * HD]);
-                            x01[i * 2 * HD + HD..(i + 1) * 2 * HD].copy_from_slice(&x1[i * HD..(i + 1) * HD]);
+                            x01[i * 2 * HD..i * 2 * HD + HD]
+                                .copy_from_slice(&x0[i * HD..(i + 1) * HD]);
+                            x01[i * 2 * HD + HD..(i + 1) * 2 * HD]
+                                .copy_from_slice(&x1[i * HD..(i + 1) * HD]);
                         }
                         let (r2_012, rv_012, _) = ols_crosspass_oos(&x01, 2 * HD, &x2, m0);
                         let res01_r95 = if !res01.is_empty() {
@@ -3852,7 +4120,16 @@ fn probe_crosspass(full_slots: &[FullSlotInfo], bak: &KvFullBackup, n: usize, lu
     );
     println!(
         "  {:>12} {:>2} | {:>5} {:>12} {:>12} {:>6} {:>7} | {:>6} {:>6} | {:>7}",
-        "layer(pass)", "KV", "r90", "r95 (mn-mx)", "r99 (mn-mx)", "top1%", "effRnk", "wh_r95", "wh_r99", "DC_eng%"
+        "layer(pass)",
+        "KV",
+        "r90",
+        "r95 (mn-mx)",
+        "r99 (mn-mx)",
+        "top1%",
+        "effRnk",
+        "wh_r95",
+        "wh_r99",
+        "DC_eng%"
     );
     let n_full = full_slots.len();
     let n_jobs = n_full * 2 * NKV;
@@ -3920,12 +4197,7 @@ fn probe_crosspass(full_slots: &[FullSlotInfo], bak: &KvFullBackup, n: usize, lu
 // PROBE 5: Real Expert Activation Zipf Skew Across All 24 Physical Layers
 // =============================================================================
 
-fn probe_zipf(
-    eng: &Engine,
-    pt: &[u32],
-    ref_routes: &[Vec<[u8; TOPK]>],
-    n: usize,
-) {
+fn probe_zipf(eng: &Engine, pt: &[u32], ref_routes: &[Vec<[u8; TOPK]>], n: usize) {
     println!("\n--------------------------------------------------------------------------------");
     println!("  PROBE 5 [zipf]: Real Expert Activation Zipf Skew Across All 24 Physical Layers");
     println!("--------------------------------------------------------------------------------");
@@ -3946,7 +4218,8 @@ fn probe_zipf(
     let pf_r_sec = t0.elapsed().as_secs_f64();
 
     // Combine prompt + decode routes (keep both separately too for comparison)
-    let mut all_routes: Vec<&Vec<[u8; TOPK]>> = Vec::with_capacity(prompt_routes.len() + ref_routes.len());
+    let mut all_routes: Vec<&Vec<[u8; TOPK]>> =
+        Vec::with_capacity(prompt_routes.len() + ref_routes.len());
     for r in &prompt_routes {
         all_routes.push(r);
     }
@@ -3965,7 +4238,7 @@ fn probe_zipf(
     let mut hist_dec = [[0u64; NEXP]; N_PHYS];
     // Per-token expert bitmask [phys][tok] (u128) for fast batch working-set simulation
     let mut tok_mask_phys = vec![vec![0u128; n_toks]; N_PHYS]; // union across passes of phys layer
-    let mut tok_mask_p0 = vec![vec![0u128; n_toks]; N_PHYS];   // single pass (pass 0)
+    let mut tok_mask_p0 = vec![vec![0u128; n_toks]; N_PHYS]; // single pass (pass 0)
 
     for (ti, route_48) in all_routes.iter().enumerate() {
         let is_dec = ti >= prompt_routes.len();
@@ -4076,9 +4349,17 @@ fn probe_zipf(
         let mut b_single = [0.0f64; 6];
         let mut b_union = [0.0f64; 6];
         for (bi, &b) in batches.iter().enumerate() {
-            b_single[bi] = sim_batch_touched(&tok_mask_p0[phys], b, 0x51F0 ^ ((phys as u64) << 8) ^ bi as u64);
+            b_single[bi] = sim_batch_touched(
+                &tok_mask_p0[phys],
+                b,
+                0x51F0 ^ ((phys as u64) << 8) ^ bi as u64,
+            );
             b_union[bi] = if is_loop {
-                sim_batch_touched(&tok_mask_phys[phys], b, 0x91F0 ^ ((phys as u64) << 8) ^ bi as u64)
+                sim_batch_touched(
+                    &tok_mask_phys[phys],
+                    b,
+                    0x91F0 ^ ((phys as u64) << 8) ^ bi as u64,
+                )
             } else {
                 b_single[bi]
             };
